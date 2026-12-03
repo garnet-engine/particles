@@ -235,12 +235,16 @@ module Garnet::Particles
 
     def validate! : Nil
       raise ArgumentError.new("Emitter name must not be empty") if @name.strip.empty?
-      raise ArgumentError.new("Emitter rate must be nonnegative") unless @rate.finite? && @rate >= 0
       raise ArgumentError.new("max_particles must be in 1..65536") unless (1..65536).includes?(@max_particles)
       raise ArgumentError.new("tiles_x and tiles_y must be positive") unless @tiles_x >= 1 && @tiles_y >= 1
-      raise ArgumentError.new("drag must be nonnegative") unless @drag.finite? && @drag >= 0
-      raise ArgumentError.new("soft_depth must be nonnegative") unless @soft_depth.finite? && @soft_depth >= 0
-      raise ArgumentError.new("emissive_scale must be nonnegative") unless @emissive_scale.finite? && @emissive_scale >= 0
+      validate_nonneg!("rate", @rate)
+      validate_nonneg!("drag", @drag)
+      validate_nonneg!("soft_depth", @soft_depth)
+      validate_nonneg!("emissive_scale", @emissive_scale)
+    end
+
+    private def validate_nonneg!(label : String, value : Float32) : Nil
+      raise ArgumentError.new("#{label} must be finite and nonnegative") unless value.finite? && value >= 0
     end
 
     def sample_size(normalized_age : Float32) : Float32
