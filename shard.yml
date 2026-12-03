@@ -1,0 +1,28 @@
+name: garnet-particles
+version: 0.1.0
+
+authors:
+  - Stephen Belanger <admin@stephenbelanger.com>
+
+description: |
+  Data-driven module-stack particle system (.vfx.json) for Garnet.
+
+dependencies:
+  garnet-math:
+    github: garnet-engine/math
+    branch: main
+  garnet-color:
+    github: garnet-engine/color
+    branch: main
+  garnet-content:
+    github: garnet-engine/content
+    branch: main
+  garnet-jobs:
+    github: garnet-engine/jobs
+    branch: main
+  garnet-graphics:
+    github: garnet-engine/graphics
+    branch: main
+
+crystal: ">= 1.19.1"
+license: MIT
