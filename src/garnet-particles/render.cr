@@ -66,16 +66,11 @@ module Garnet::Particles
       uvs = Array(Float32).new(list.size * 8)
       colors = Array(UInt32).new(list.size * 4)
       indices = Array(UInt32).new(list.size * 6)
+      stretched = spec.render_mode.stretched_billboard?
       list.each_with_index do |part, idx|
         cx = origin_x + part.position.x * ppu
         cy = origin_y - part.position.y * ppu
-        half = part.size * ppu * 0.5_f32
-        cos_r = ::Math.cos(part.rotation).to_f32
-        sin_r = ::Math.sin(part.rotation).to_f32
-        rx = cos_r * half
-        ry = sin_r * half
-        ux = -sin_r * half
-        uy = cos_r * half
+        rx, ry, ux, uy = quad_axes_2d(part, part.size * ppu * 0.5_f32, stretched)
         positions << (cx - rx - ux) << (cy - ry - uy)
         positions << (cx + rx - ux) << (cy + ry - uy)
         positions << (cx - rx + ux) << (cy - ry + uy)
@@ -93,6 +88,23 @@ module Garnet::Particles
         Garnet::Graphics::Stream(UInt32).new(indices),
         Garnet::Graphics::VertexTint.new(colors)
       )
+    end
+
+    private def quad_axes_2d(part : Particle, half : Float32, stretched : Bool) : Tuple(Float32, Float32, Float32, Float32)
+      if stretched
+        vx = part.velocity.x
+        vy = -part.velocity.y
+        speed = ::Math.hypot(vx, vy).to_f32
+        if speed > 1e-5_f32
+          dx = vx / speed
+          dy = vy / speed
+          half_len = half * (1_f32 + speed * 0.5_f32)
+          return {dx * half_len, dy * half_len, -dy * half, dx * half}
+        end
+      end
+      cos_r = ::Math.cos(part.rotation).to_f32
+      sin_r = ::Math.sin(part.rotation).to_f32
+      {cos_r * half, sin_r * half, -sin_r * half, cos_r * half}
     end
 
     private def build_ribbon_mesh_2d(spec : EmitterSpec, list : Array(Particle),
@@ -137,12 +149,10 @@ module Garnet::Particles
       uvs = Array(Float32).new(list.size * 8)
       colors = Array(Float32).new(list.size * 16)
       indices = Array(UInt32).new(list.size * 6)
+      stretched = spec.render_mode.stretched_billboard?
+      forward = right.cross(up)
       list.each_with_index do |part, idx|
-        half = part.size * 0.5_f32
-        cos_r = ::Math.cos(part.rotation).to_f32
-        sin_r = ::Math.sin(part.rotation).to_f32
-        r_vec = (right * cos_r + up * sin_r) * half
-        u_vec = (up * cos_r - right * sin_r) * half
+        r_vec, u_vec = quad_axes_3d(part, part.size * 0.5_f32, right, up, forward, stretched)
         p0 = part.position - r_vec - u_vec
         p1 = part.position + r_vec - u_vec
         p2 = part.position - r_vec + u_vec
@@ -161,6 +171,26 @@ module Garnet::Particles
         uvs: Garnet::Graphics::Stream(Float32).new(uvs),
         colors: Garnet::Graphics::Stream(Float32).new(colors)
       )
+    end
+
+    private def quad_axes_3d(part : Particle, half : Float32, right : Garnet::Math::Vec3,
+                             up : Garnet::Math::Vec3, forward : Garnet::Math::Vec3,
+                             stretched : Bool) : Tuple(Garnet::Math::Vec3, Garnet::Math::Vec3)
+      if stretched
+        speed = part.velocity.length
+        if speed > 1e-5_f32
+          vel_dir = part.velocity * (1_f32 / speed)
+          side = forward.cross(vel_dir)
+          side_len = side.length
+          if side_len > 1e-5_f32
+            half_len = half * (1_f32 + speed * 0.5_f32)
+            return {vel_dir * half_len, side * (half / side_len)}
+          end
+        end
+      end
+      cos_r = ::Math.cos(part.rotation).to_f32
+      sin_r = ::Math.sin(part.rotation).to_f32
+      {(right * cos_r + up * sin_r) * half, (up * cos_r - right * sin_r) * half}
     end
 
     private def build_ribbon_mesh_3d(spec : EmitterSpec, list : Array(Particle),

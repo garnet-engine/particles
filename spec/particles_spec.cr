@@ -120,4 +120,56 @@ describe Garnet::Particles do
     loaded = Garnet::Particles::EffectSpec.load(Garnet::Content::MemorySource.new(effect.to_json.to_slice))
     loaded.name.should eq("Campfire")
   end
+
+  it "stretches quads along velocity in StretchedBillboard mode for 2D and 3D" do
+    make_effect = ->(mode : Garnet::Particles::RenderMode) do
+      Garnet::Particles::EffectSpec.new(
+        "Streak",
+        duration: 1.0_f32,
+        looping: false,
+        emitters: [
+          Garnet::Particles::EmitterSpec.new(
+            "streak",
+            rate: 0_f32,
+            bursts: [Garnet::Particles::Burst.new(0_f32, 1)],
+            direction: Garnet::Math::Vec3.new(1_f32, 0_f32, 0_f32),
+            spread: 0_f32,
+            speed: Garnet::Particles::FloatRange.new(6_f32, 6_f32),
+            gravity: Garnet::Math::Vec3.zero,
+            size_curve: [Garnet::Particles::FloatKeyframe.new(0_f32, 1_f32)],
+            render_mode: mode
+          ),
+        ]
+      )
+    end
+
+    regular = make_effect.call(Garnet::Particles::RenderMode::Billboard).instantiate(seed: 1_u64)
+    stretched = make_effect.call(Garnet::Particles::RenderMode::StretchedBillboard).instantiate(seed: 1_u64)
+    regular.step(0.016_f32)
+    stretched.step(0.016_f32)
+
+    # 3D quad extents along X (velocity axis) vs Y (perpendicular)
+    reg_3d = regular.to_draws_3d.first.mesh.positions.to_a
+    str_3d = stretched.to_draws_3d.first.mesh.positions.to_a
+    reg_x = reg_3d.each_slice(3).minmax_of(&.[0])
+    str_x = str_3d.each_slice(3).minmax_of(&.[0])
+    str_y = str_3d.each_slice(3).minmax_of(&.[1])
+    (str_x[1] - str_x[0]).should be > (reg_x[1] - reg_x[0]) * 3.0_f32
+    (str_y[1] - str_y[0]).should be_close(1.0_f32, 1e-4_f32)
+
+    # 2D quad extents along X vs Y
+    reg_2d = [] of Float32
+    regular.to_drawing(pixels_per_unit: 10_f32).first.as(Garnet::Graphics::PrimitiveOp).primitive.each_draw do |draw|
+      reg_2d = draw.mesh.positions.to_a
+    end
+    str_2d = [] of Float32
+    stretched.to_drawing(pixels_per_unit: 10_f32).first.as(Garnet::Graphics::PrimitiveOp).primitive.each_draw do |draw|
+      str_2d = draw.mesh.positions.to_a
+    end
+    reg_2dx = reg_2d.each_slice(2).minmax_of(&.[0])
+    str_2dx = str_2d.each_slice(2).minmax_of(&.[0])
+    str_2dy = str_2d.each_slice(2).minmax_of(&.[1])
+    (str_2dx[1] - str_2dx[0]).should be > (reg_2dx[1] - reg_2dx[0]) * 3.0_f32
+    (str_2dy[1] - str_2dy[0]).should be_close(10.0_f32, 1e-3_f32)
+  end
 end
