@@ -172,4 +172,22 @@ describe Garnet::Particles do
     (str_2dx[1] - str_2dx[0]).should be > (reg_2dx[1] - reg_2dx[0]) * 3.0_f32
     (str_2dy[1] - str_2dy[0]).should be_close(10.0_f32, 1e-3_f32)
   end
+
+  it "maps BlendMode::Multiply to Alpha3D::Multiply in 3D draws" do
+    effect = Garnet::Particles::EffectSpec.new(
+      "Smoke",
+      duration: 1.0_f32,
+      emitters: [
+        Garnet::Particles::EmitterSpec.new(
+          "smoke",
+          rate: 0_f32,
+          bursts: [Garnet::Particles::Burst.new(0_f32, 1)],
+          blend: Garnet::Particles::BlendMode::Multiply
+        ),
+      ]
+    )
+    inst = effect.instantiate(seed: 3_u64)
+    inst.step(0.016_f32)
+    inst.to_draws_3d.first.material.alpha.should eq(Garnet::Graphics::Alpha3D::Multiply)
+  end
 end

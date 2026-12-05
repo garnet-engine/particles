@@ -39,7 +39,7 @@ module Garnet::Particles
                end
         next unless mesh
         tex = resolve_texture(state.spec.texture, textures)
-        alpha_mode = state.spec.blend.additive? ? Garnet::Graphics::Alpha3D::Additive : Garnet::Graphics::Alpha3D::Blend
+        alpha_mode = map_alpha_3d(state.spec.blend)
         emissive = state.spec.emissive_scale
         tint = Garnet::Color.new(emissive, emissive, emissive, 1_f32)
         mat = Garnet::Graphics::Material3D.new(
@@ -243,6 +243,14 @@ module Garnet::Particles
       when .alpha?    then Garnet::Graphics::DirectBlend::SourceOver
       when .additive? then Garnet::Graphics::DirectBlend::Additive
       else                 Garnet::Graphics::DirectBlend::Multiply
+      end
+    end
+
+    private def map_alpha_3d(blend : BlendMode) : Garnet::Graphics::Alpha3D
+      case blend
+      when .alpha?    then Garnet::Graphics::Alpha3D::Blend
+      when .additive? then Garnet::Graphics::Alpha3D::Additive
+      else                 Garnet::Graphics::Alpha3D::Multiply
       end
     end
 
