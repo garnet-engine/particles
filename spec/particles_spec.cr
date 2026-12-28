@@ -191,3 +191,85 @@ describe Garnet::Particles do
     inst.to_draws_3d.first.material.alpha.should eq(Garnet::Graphics::Alpha3D::Multiply)
   end
 end
+
+private alias FX = Garnet::Particles
+private alias PG = Garnet::Graphics
+
+private struct BatchParameters
+  SIZE   = 32
+  FIELDS = [
+    PG::ShaderField.new("strength", "float", 0),
+    PG::ShaderField.new("mgParticleState", "float4", 16),
+  ]
+end
+
+private record SpritePass, pass : PG::CanvasShaderPass, tint : Garnet::Color, blend : PG::DirectBlend
+
+describe "VFX material batches" do
+  it "keeps one draw, stable random seeds, independent ages and flipbook UVs across replay" do
+    program = PG::Fragment3D.new(PG::Shaders::FireParticle::FIRE_PARTICLE_FRAGMENT, BatchParameters)
+    strength, state = program.parameter_fields
+    params = PG::ShaderParameters.zeroed(32).with(strength, [0.4_f32])
+    shared = PG::Material3D.new(alpha: :additive, program: program, parameters: params)
+    FX::RenderMode.values.each do |mode|
+      emitter = FX::EmitterSpec.new("mist", rate: 0, render_mode: mode,
+        bursts: [FX::Burst.new(0_f32, 2), FX::Burst.new(0.15_f32, 1)],
+        lifetime: FX::FloatRange.new(1_f32, 1_f32), texture: "atlas", tiles_x: 2,
+        material: "mist.fx", emissive_scale: 2)
+      effect = FX::EffectSpec.from_json(FX::EffectSpec.new(emitters: [emitter]).to_json)
+      inst = effect.instantiate
+      inst.step(0.1_f32)
+      inst.step(0.1_f32)
+      materials = {"mist.fx" => shared}
+      tex = PG::Drawing.white
+      draws = inst.to_draws_3d(materials: materials, textures: {"atlas" => tex})
+      draws.size.should eq(1)
+      draw = draws.first
+      draw.material.texture.should eq(tex)
+      draw.material.alpha.additive?.should be_true
+      draw.material.parameters.should_not(be_nil).values(strength).should eq([0.4_f32])
+      draw.material.parameters.should_not(be_nil).values(state).should eq([0_f32, 0_f32, 2_f32, 5_f32 + mode.value])
+      params.values(state).should eq([0_f32] * 4)
+      particles = inst.particles("mist")
+      particles.size.should eq(3)
+      particles.map(&.shader_seed).uniq!.size.should eq(3)
+      particles.first.normalized_age.should be > particles.last.normalized_age
+      stream = draw.mesh.extra_uvs.first.to_a
+      stream.should eq(particles.flat_map { |particle| [particle.normalized_age, particle.shader_seed] * (mode.ribbon? ? 2 : 4) })
+      unless mode.ribbon?
+        draw.mesh.extra_uvs[1].to_a.first(8).should eq([0, 1, 1, 1, 0, 0, 1, 0])
+        draw.mesh.uvs.should_not(be_nil).to_a.should_not eq(draw.mesh.extra_uvs[1].to_a)
+      end
+      inst.seek(0.2_f32, step_size: 0.1_f32)
+      inst.to_draws_3d(materials: materials).first.mesh.extra_uvs.first.to_a.should eq(stream)
+      materials.clear
+      inst.to_draws_3d(materials: materials).first.mesh.extra_uvs.should be_empty
+      inst.to_draws_3d.first.material.program.should be_nil
+    end
+  end
+
+  it "uses the shared sprite pass without replacing the emitter texture or splitting a draw" do
+    emitter = FX::EmitterSpec.new(rate: 0, texture: "atlas", sprite_material: "glow", bursts: [FX::Burst.new(0_f32, 3)])
+    inst = FX::EffectSpec.from_json(FX::EffectSpec.new(emitters: [emitter]).to_json).instantiate
+    inst.step(0.1_f32)
+    tex = PG::Texture.new(PG::Image.new(2, 1, Bytes.new(8, 255_u8)))
+    pass = PG::CanvasShaderPass.new(PG::Fragment2D.custom("glow"))
+    tint = Garnet::Color.new(1, 0.5, 0.5, 1)
+    sprite = SpritePass.new(pass, tint, PG::DirectBlend::Additive)
+    drawing = inst.to_drawing(materials: {"glow" => sprite}, textures: {"atlas" => tex})
+    drawing.size.should eq(1)
+    drawing[0].as(PG::PrimitiveOp).primitive.each_draw do |draw|
+      draw.material.region.texture.should eq(tex)
+      draw.material.effect.should be(pass)
+      draw.material.tint.should eq(tint)
+      draw.blend.additive?.should be_true
+    end
+    inst.to_drawing(materials: {} of String => SpritePass)[0].as(PG::PrimitiveOp).primitive.each_draw do |draw|
+      draw.material.effect.should be_nil
+    end
+    expect_raises(ArgumentError, /blank/) { FX::EmitterSpec.new(material: " ") }
+    expect_raises(ArgumentError, /sprite_material/) do
+      FX::EffectSpec.from_json(%({"emitters":[{"sprite_material":5}]}))
+    end
+  end
+end

@@ -181,6 +181,8 @@ module Garnet::Particles
     getter soft_depth : Float32
     getter emissive_scale : Float32
     getter texture : String?
+    getter material : String?
+    getter sprite_material : String?
     getter sub_emitters : Array(SubEmitterSpec)
     getter? enabled : Bool
 
@@ -218,7 +220,9 @@ module Garnet::Particles
                    emissive_scale : Number = 1_f32,
                    @texture : String? = nil,
                    @sub_emitters : Array(SubEmitterSpec) = [] of SubEmitterSpec,
-                   @enabled : Bool = true)
+                   @enabled : Bool = true,
+                   @material : String? = nil,
+                   @sprite_material : String? = nil)
       @rate = rate.to_f32
       @shape_radius = shape_radius.to_f32
       @cone_angle = cone_angle.to_f32
@@ -237,6 +241,7 @@ module Garnet::Particles
       raise ArgumentError.new("Emitter name must not be empty") if @name.strip.empty?
       raise ArgumentError.new("max_particles must be in 1..65536") unless (1..65536).includes?(@max_particles)
       raise ArgumentError.new("tiles_x and tiles_y must be positive") unless @tiles_x >= 1 && @tiles_y >= 1
+      raise ArgumentError.new("Material reference must not be blank") if @material.try(&.blank?) || @sprite_material.try(&.blank?)
       validate_nonneg!("rate", @rate)
       validate_nonneg!("drag", @drag)
       validate_nonneg!("soft_depth", @soft_depth)
@@ -386,6 +391,8 @@ module Garnet::Particles
         json.field "soft_depth", emitter.soft_depth
         json.field "emissive_scale", emitter.emissive_scale
         json.field "texture", emitter.texture if emitter.texture
+        json.field "material", emitter.material if emitter.material
+        json.field "sprite_material", emitter.sprite_material if emitter.sprite_material
         write_bursts_json(json, emitter.bursts)
         write_curves_json(json, emitter.size_curve, emitter.color_curve)
         write_sub_emitters_json(json, emitter.sub_emitters)
@@ -445,6 +452,11 @@ module Garnet::Particles
       end
     end
 
+    private def self.read_material(data, key) : String?
+      return unless value = data[key]?
+      value.as_s? || raise ArgumentError.new("#{key} must be a material ID")
+    end
+
     private def self.parse_emitter(raw : JSON::Any) : EmitterSpec
       data = raw.as_h? || raise ArgumentError.new("Emitter entry must be a JSON object")
       EmitterSpec.new(
@@ -478,6 +490,8 @@ module Garnet::Particles
         soft_depth: read_f32(data, "soft_depth", 0_f32),
         emissive_scale: read_f32(data, "emissive_scale", 1_f32),
         texture: data["texture"]?.try(&.as_s?),
+        material: read_material(data, "material"),
+        sprite_material: read_material(data, "sprite_material"),
         sub_emitters: parse_sub_emitters(data["sub_emitters"]?),
         enabled: read_bool(data, "enabled", true)
       )

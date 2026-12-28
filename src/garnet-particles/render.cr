@@ -2,10 +2,12 @@ require "./simulator"
 
 module Garnet::Particles
   class Instance
+    private alias G = Garnet::Graphics
+
     # Renders all active emitters into a 2D `Garnet::Graphics::Drawing` using
     # one batched mesh draw per emitter (including connected ribbon strips).
     def to_drawing(*, origin_x : Float32 = 0_f32, origin_y : Float32 = 0_f32, pixels_per_unit : Float32 = 32_f32,
-                   textures : Hash(String, Garnet::Graphics::Texture)? = nil) : Garnet::Graphics::Drawing
+                   textures : Hash(String, Garnet::Graphics::Texture)? = nil, materials = nil) : Garnet::Graphics::Drawing
       ops = [] of Garnet::Graphics::DrawingOp
       @states.each do |state|
         next if state.particles.empty?
@@ -16,8 +18,15 @@ module Garnet::Particles
                end
         next unless mesh
         tex = resolve_texture(state.spec.texture, textures)
-        mat = Garnet::Graphics::Material.new(Garnet::Graphics::TextureRegion.new(tex))
-        draw = Garnet::Graphics::Draw.new(mesh, mat, blend: map_direct_blend(state.spec.blend))
+        region = G::TextureRegion.new(tex)
+        if materials && (id = state.spec.sprite_material) && (sprite = materials[id]?)
+          mat = G::Material.new(region, tint: sprite.tint, effect: sprite.pass)
+          blend = sprite.blend
+        else
+          mat = G::Material.new(region)
+          blend = map_direct_blend(state.spec.blend)
+        end
+        draw = G::Draw.new(mesh, mat, blend: blend)
         ops << Garnet::Graphics::PrimitiveOp.new(Garnet::Graphics::MeshPrimitive.new(draw))
       end
       Garnet::Graphics::Drawing.new(ops)
@@ -28,35 +37,72 @@ module Garnet::Particles
     def to_draws_3d(transform : Garnet::Math::Mat4 = Garnet::Math::Mat4.identity, *,
                     camera_right : Garnet::Math::Vec3 = Garnet::Math::Vec3.new(1_f32, 0_f32, 0_f32),
                     camera_up : Garnet::Math::Vec3 = Garnet::Math::Vec3.new(0_f32, 1_f32, 0_f32),
-                    textures : Hash(String, Garnet::Graphics::Texture)? = nil) : Array(Garnet::Graphics::Draw3D)
+                    textures : Hash(String, Garnet::Graphics::Texture)? = nil, materials = nil) : Array(Garnet::Graphics::Draw3D)
       draws = [] of Garnet::Graphics::Draw3D
       @states.each do |state|
         next if state.particles.empty?
-        mesh = if state.spec.render_mode.ribbon?
-                 build_ribbon_mesh_3d(state.spec, state.particles, camera_right)
+        spec = state.spec
+        shared = spec.material.try { |id| materials.try(&.[id]?) }
+        mat, batched = batch_material(spec, shared, textures)
+        mesh = if spec.render_mode.ribbon?
+                 build_ribbon_mesh_3d(spec, state.particles, camera_right, batched)
                else
-                 build_quad_mesh_3d(state.spec, state.particles, camera_right, camera_up)
+                 build_quad_mesh_3d(spec, state.particles, camera_right, camera_up, batched)
                end
-        next unless mesh
-        tex = resolve_texture(state.spec.texture, textures)
-        alpha_mode = map_alpha_3d(state.spec.blend)
-        emissive = state.spec.emissive_scale
-        tint = Garnet::Color.new(emissive, emissive, emissive, 1_f32)
-        mat = Garnet::Graphics::Material3D.new(
-          tint: tint,
-          texture: tex,
-          sampler: Garnet::Graphics::Sampler3D.new,
-          alpha: alpha_mode,
-          unlit: true,
-          double_sided: true,
-          casts_shadow: false,
-          soft_depth: state.spec.soft_depth,
-          reads_scene_depth: state.spec.soft_depth > 0_f32,
-          depth_write: false
-        )
-        draws << Garnet::Graphics::Draw3D.new(mesh, transform, material: mat)
+        draws << G::Draw3D.new(mesh, transform, material: mat) if mesh
       end
       draws
+    end
+
+    private def batch_material(spec, shared : G::Material3D?, textures)
+      unless shared
+        tex = resolve_texture(spec.texture, textures)
+        scale = spec.emissive_scale
+        return {G::Material3D.new(tint: Garnet::Color.new(scale, scale, scale, 1_f32),
+          texture: tex, alpha: map_alpha_3d(spec.blend), unlit: true, double_sided: true,
+          casts_shadow: false, soft_depth: spec.soft_depth, depth_write: false), false}
+      end
+      if !shared.texture && spec.texture
+        shared = shared.with_texture(resolve_texture(spec.texture, textures))
+      end
+      program = shared.program
+      parameters = shared.parameters
+      return {shared, false} unless program && parameters && (field = particle_field(program))
+      # Styles 0..3 belong to the scene emitter. Higher styles opt into
+      # per-vertex lifetime and seed, with the same one-based wire format.
+      state = [0_f32, 0_f32, spec.emissive_scale, 5_f32 + spec.render_mode.value]
+      {shared.with_program(program, parameters.with(field, state)), true}
+    end
+
+    private def particle_field(program)
+      field = program.parameter_fields.last? || return
+      return unless field.name == "mgParticleState" && field.type == "float4" && field.count.nil?
+      return unless field.offset % 16 == 0 && field.offset.to_i64 + 16 == program.parameter_size
+      program.parameter_fields.each_with_index do |other, index|
+        break if index == program.parameter_fields.size - 1
+        size = other.count ? other.stride.to_i64 * other.elements : other.size
+        return if other.name == field.name || other.offset.to_i64 + size > field.offset
+      end
+      field
+    end
+
+    private def particle_streams(spec, particles, batched)
+      streams = [] of G::Stream(Float32)
+      return streams unless batched
+      vertices = spec.render_mode.ribbon? ? 2 : 4
+      state = Array(Float32).new(particles.size * vertices * 2)
+      particles.each do |particle|
+        age = particle.normalized_age
+        vertices.times { state << age << particle.shader_seed }
+      end
+      streams << G::Stream(Float32).new(state)
+      # When there is no flipbook the renderer aliases UV2 to UV0.
+      if !spec.render_mode.ribbon? && (spec.tiles_x > 1 || spec.tiles_y > 1)
+        local = Array(Float32).new(particles.size * 8)
+        particles.size.times { local << 0_f32 << 1_f32 << 1_f32 << 1_f32 << 0_f32 << 0_f32 << 1_f32 << 0_f32 }
+        streams << G::Stream(Float32).new(local)
+      end
+      streams
     end
 
     private def build_quad_mesh_2d(spec : EmitterSpec, list : Array(Particle),
@@ -143,7 +189,7 @@ module Garnet::Particles
     end
 
     private def build_quad_mesh_3d(spec : EmitterSpec, list : Array(Particle),
-                                   right : Garnet::Math::Vec3, up : Garnet::Math::Vec3) : Garnet::Graphics::Mesh3D?
+                                   right : Garnet::Math::Vec3, up : Garnet::Math::Vec3, batched : Bool) : Garnet::Graphics::Mesh3D?
       return if list.empty?
       positions = Array(Float32).new(list.size * 12)
       uvs = Array(Float32).new(list.size * 8)
@@ -169,7 +215,8 @@ module Garnet::Particles
         Garnet::Graphics::Stream(Float32).new(positions),
         Garnet::Graphics::Stream(UInt32).new(indices),
         uvs: Garnet::Graphics::Stream(Float32).new(uvs),
-        colors: Garnet::Graphics::Stream(Float32).new(colors)
+        colors: Garnet::Graphics::Stream(Float32).new(colors),
+        extra_uvs: particle_streams(spec, list, batched)
       )
     end
 
@@ -194,7 +241,7 @@ module Garnet::Particles
     end
 
     private def build_ribbon_mesh_3d(spec : EmitterSpec, list : Array(Particle),
-                                     side : Garnet::Math::Vec3) : Garnet::Graphics::Mesh3D?
+                                     side : Garnet::Math::Vec3, batched : Bool) : Garnet::Graphics::Mesh3D?
       return if list.size < 2
       positions = Array(Float32).new(list.size * 6)
       uvs = Array(Float32).new(list.size * 4)
@@ -218,7 +265,8 @@ module Garnet::Particles
         Garnet::Graphics::Stream(Float32).new(positions),
         Garnet::Graphics::Stream(UInt32).new(indices),
         uvs: Garnet::Graphics::Stream(Float32).new(uvs),
-        colors: Garnet::Graphics::Stream(Float32).new(colors)
+        colors: Garnet::Graphics::Stream(Float32).new(colors),
+        extra_uvs: particle_streams(spec, list, batched)
       )
     end
 
