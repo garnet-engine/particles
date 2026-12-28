@@ -41,9 +41,10 @@ module Garnet::Particles
     property size : Float32
     property color : Garnet::Color
     property frame_index : Int32
+    getter shader_seed : Float32
 
     def initialize(@position, @velocity, @lifetime, @rotation = 0_f32, @rotation_speed = 0_f32,
-                   @size = 0.25_f32, @color = Garnet::Color::WHITE)
+                   @size = 0.25_f32, @color = Garnet::Color::WHITE, @shader_seed = 0_f32)
       @age = 0_f32
       @frame_index = 0
     end
@@ -62,16 +63,24 @@ module Garnet::Particles
     getter particles : Array(Particle)
     property spawn_accumulator : Float32 = 0_f32
     property rng : DeterministicRng
+    @shader_rng : DeterministicRng
 
     def initialize(@spec : EmitterSpec, seed : UInt64)
       @particles = Array(Particle).new(@spec.max_particles)
       @rng = DeterministicRng.new(seed)
+      @shader_rng = DeterministicRng.new(seed ^ 0xd1b54a32d192ed03_u64)
+    end
+
+    # Never consume simulation randomness for rendering.
+    def next_shader_seed : Float32
+      @shader_rng.next_f32
     end
 
     def reset(seed : UInt64) : Nil
       @particles.clear
       @spawn_accumulator = 0_f32
       @rng = DeterministicRng.new(seed)
+      @shader_rng = DeterministicRng.new(seed ^ 0xd1b54a32d192ed03_u64)
     end
   end
 
@@ -268,7 +277,8 @@ module Garnet::Particles
         rotation: rot,
         rotation_speed: rot_spd,
         size: spec.sample_size(0_f32),
-        color: spec.sample_color(0_f32)
+        color: spec.sample_color(0_f32),
+        shader_seed: state.next_shader_seed
       )
       state.particles << part
       if subs = sub_spawns
